@@ -1,6 +1,27 @@
 @TaskTracker.Api_HostAddress = http://localhost:5279
 
-GET {{TaskTracker.Api_HostAddress}}/weatherforecast/
+### Health
+GET {{TaskTracker.Api_HostAddress}}/
 Accept: application/json
 
-###
+### List users
+GET {{TaskTracker.Api_HostAddress}}/api/users
+Accept: application/json
+
+### Create a project manager
+POST {{TaskTracker.Api_HostAddress}}/api/users
+Content-Type: application/json
+
+{
+  "displayName": "Project Manager",
+  "email": "manager@example.com",
+  "role": "ProjectManager"
+}
+
+### List projects
+GET {{TaskTracker.Api_HostAddress}}/api/projects
+Accept: application/json
+
+### Filter tasks by status
+GET {{TaskTracker.Api_HostAddress}}/api/tasks?status=Todo
+Accept: application/json

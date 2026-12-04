@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using TaskTracker.Api.Domain;
 
 namespace TaskTracker.Api.Data;
@@ -107,5 +108,24 @@ public sealed class TaskTrackerDbContext(DbContextOptions<TaskTrackerDbContext> 
                 .HasForeignKey(attachment => attachment.UploadedByUserId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
+
+        var dateTimeConverter = new ValueConverter<DateTime, DateTime>(
+            value => value.Kind == DateTimeKind.Utc ? value : value.Kind == DateTimeKind.Local
+                ? value.ToUniversalTime()
+                : DateTime.SpecifyKind(value, DateTimeKind.Utc),
+            value => DateTime.SpecifyKind(value, DateTimeKind.Utc));
+        var nullableDateTimeConverter = new ValueConverter<DateTime?, DateTime?>(
+            value => value.HasValue
+                ? value.Value.Kind == DateTimeKind.Utc ? value.Value : value.Value.Kind == DateTimeKind.Local
+                    ? value.Value.ToUniversalTime()
+                    : DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)
+                : value,
+            value => value.HasValue ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc) : value);
+
+        foreach (var property in modelBuilder.Model.GetEntityTypes().SelectMany(entityType => entityType.GetProperties()))
+        {
+            if (property.ClrType == typeof(DateTime)) property.SetValueConverter(dateTimeConverter);
+            else if (property.ClrType == typeof(DateTime?)) property.SetValueConverter(nullableDateTimeConverter);
+        }
     }
 }

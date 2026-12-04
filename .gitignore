@@ -4,5 +4,6 @@
 *.user
 *.suo
 *.db
+*.db-*
 *.sqlite
 *.sqlite3
