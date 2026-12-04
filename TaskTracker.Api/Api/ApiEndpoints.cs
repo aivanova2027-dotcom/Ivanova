@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Domain;
+using TaskTracker.Api.Storage;
 using DomainAttachment = TaskTracker.Api.Domain.Attachment;
 using WorkTaskStatus = TaskTracker.Api.Domain.TaskStatus;
 
@@ -34,6 +36,7 @@ public static class ApiEndpoints
         tasks.MapPost("", CreateTask);
         tasks.MapPut("/{id:guid}", UpdateTask);
         tasks.MapDelete("/{id:guid}", DeleteTask);
+        tasks.MapPost("/{taskItemId:guid}/attachments", UploadAttachment).DisableAntiforgery();
 
         var comments = api.MapGroup("/comments");
         comments.MapGet("", GetComments);
@@ -44,6 +47,7 @@ public static class ApiEndpoints
 
         var attachments = api.MapGroup("/attachments");
         attachments.MapGet("", GetAttachments);
+        attachments.MapGet("/{id:guid}/file", DownloadAttachmentFile);
         attachments.MapGet("/{id:guid}", GetAttachment);
         attachments.MapPost("", CreateAttachment);
         attachments.MapPut("/{id:guid}", UpdateAttachment);
@@ -149,13 +153,17 @@ public static class ApiEndpoints
                 item.Owner.DisplayName, item.CreatedAtUtc, item.Members.Count, item.Tasks.Count)).SingleAsync(ct));
     }
 
-    private static async Task<IResult> DeleteProject(Guid id, TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
+    private static async Task<IResult> DeleteProject(Guid id, TaskTrackerDbContext db, IAttachmentFileStorage fileStorage, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var project = await db.Projects.FindAsync([id], ct);
         if (project is null) return NotFound("Project", id);
+        var storageKeys = await db.Attachments.Where(attachment => attachment.Task.ProjectId == id)
+            .Select(attachment => attachment.StorageKey).ToListAsync(ct);
         db.Projects.Remove(project);
         var error = await SaveChanges(db, loggerFactory, ct);
-        return error ?? Results.NoContent();
+        if (error is not null) return error;
+        await DeleteStoredFiles(storageKeys, fileStorage, loggerFactory.CreateLogger(nameof(ApiEndpoints)), ct);
+        return Results.NoContent();
     }
 
     private static async Task<IResult> GetProjectMembers(Guid projectId, TaskTrackerDbContext db, CancellationToken ct)
@@ -263,13 +271,17 @@ public static class ApiEndpoints
                 item.CreatedByUser.DisplayName, item.DueAtUtc, item.CreatedAtUtc, item.UpdatedAtUtc)).SingleAsync(ct));
     }
 
-    private static async Task<IResult> DeleteTask(Guid id, TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
+    private static async Task<IResult> DeleteTask(Guid id, TaskTrackerDbContext db, IAttachmentFileStorage fileStorage, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var task = await db.Tasks.FindAsync([id], ct);
         if (task is null) return NotFound("Task", id);
+        var storageKeys = await db.Attachments.Where(attachment => attachment.TaskItemId == id)
+            .Select(attachment => attachment.StorageKey).ToListAsync(ct);
         db.Tasks.Remove(task);
         var error = await SaveChanges(db, loggerFactory, ct);
-        return error ?? Results.NoContent();
+        if (error is not null) return error;
+        await DeleteStoredFiles(storageKeys, fileStorage, loggerFactory.CreateLogger(nameof(ApiEndpoints)), ct);
+        return Results.NoContent();
     }
 
     private static async Task<IResult?> ValidateTask(TaskRequest request, TaskTrackerDbContext db, CancellationToken ct)
@@ -353,6 +365,53 @@ public static class ApiEndpoints
         return null;
     }
 
+    private static async Task<IResult> UploadAttachment(Guid taskItemId, [FromQuery] Guid uploadedByUserId, IFormFile? file,
+        TaskTrackerDbContext db, IAttachmentFileStorage fileStorage, IConfiguration configuration, ILoggerFactory loggerFactory, CancellationToken ct)
+    {
+        if (file is null || file.Length == 0) return Invalid("file", "Choose a non-empty file to upload.");
+        var maxFileSize = configuration.GetValue<long>("FileStorage:MaxFileSizeBytes", 10 * 1024 * 1024);
+        if (file.Length > maxFileSize) return Invalid("file", $"File size cannot exceed {maxFileSize} bytes.");
+        var fileName = Path.GetFileName(file.FileName.Replace('\\', '/'));
+        if (!ValidName(fileName, 255)) return Invalid("file", "File name is required and must be at most 255 characters.");
+        var contentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType.Trim();
+        if (contentType.Length > 160) return Invalid("file", "Content type is too long.");
+        var request = new AttachmentRequest(taskItemId, uploadedByUserId, fileName, "00000000000000000000000000000000", contentType, file.Length);
+        var validation = await ValidateAttachment(request, db, ct);
+        if (validation is not null) return validation;
+
+        await using var content = file.OpenReadStream();
+        var storageKey = await fileStorage.SaveAsync(content, ct);
+        var attachment = new DomainAttachment
+        {
+            TaskItemId = taskItemId,
+            UploadedByUserId = uploadedByUserId,
+            FileName = fileName,
+            StorageKey = storageKey,
+            ContentType = contentType,
+            SizeBytes = file.Length
+        };
+        db.Attachments.Add(attachment);
+        var error = await SaveChanges(db, loggerFactory, ct);
+        if (error is not null)
+        {
+            await fileStorage.DeleteAsync(storageKey, ct);
+            return error;
+        }
+        var response = await db.Attachments.AsNoTracking().Where(item => item.Id == attachment.Id)
+            .Select(item => new AttachmentResponse(item.Id, item.TaskItemId, item.UploadedByUserId, item.UploadedByUser.DisplayName,
+                item.FileName, item.StorageKey, item.ContentType, item.SizeBytes, item.UploadedAtUtc)).SingleAsync(ct);
+        return Results.Created($"/api/attachments/{attachment.Id}", response);
+    }
+
+    private static async Task<IResult> DownloadAttachmentFile(Guid id, TaskTrackerDbContext db, IAttachmentFileStorage fileStorage, CancellationToken ct)
+    {
+        var attachment = await db.Attachments.AsNoTracking().FirstOrDefaultAsync(item => item.Id == id, ct);
+        if (attachment is null) return NotFound("Attachment", id);
+        if (!Guid.TryParseExact(attachment.StorageKey, "N", out _)) return NotFound("Attachment file", id);
+        var stream = await fileStorage.OpenReadAsync(attachment.StorageKey, ct);
+        return stream is null ? NotFound("Attachment file", id) : Results.File(stream, attachment.ContentType, attachment.FileName, enableRangeProcessing: true);
+    }
+
     private static async Task<IResult> GetAttachments(Guid? taskItemId, TaskTrackerDbContext db, CancellationToken ct)
     {
         var query = db.Attachments.AsNoTracking().AsQueryable();
@@ -391,10 +450,11 @@ public static class ApiEndpoints
                 item.FileName, item.StorageKey, item.ContentType, item.SizeBytes, item.UploadedAtUtc)).SingleAsync(ct));
     }
 
-    private static async Task<IResult> UpdateAttachment(Guid id, AttachmentRequest request, TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
+    private static async Task<IResult> UpdateAttachment(Guid id, AttachmentRequest request, TaskTrackerDbContext db, IAttachmentFileStorage fileStorage, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var attachment = await db.Attachments.FindAsync([id], ct);
         if (attachment is null) return NotFound("Attachment", id);
+        var previousStorageKey = attachment.StorageKey;
         var validation = await ValidateAttachment(request, db, ct);
         if (validation is not null) return validation;
         attachment.TaskItemId = request.TaskItemId;
@@ -405,18 +465,23 @@ public static class ApiEndpoints
         attachment.SizeBytes = request.SizeBytes;
         var error = await SaveChanges(db, loggerFactory, ct);
         if (error is not null) return error;
+        if (previousStorageKey != attachment.StorageKey && Guid.TryParseExact(previousStorageKey, "N", out _))
+            await fileStorage.DeleteAsync(previousStorageKey, ct);
         return Results.Ok(await db.Attachments.AsNoTracking().Where(item => item.Id == id)
             .Select(item => new AttachmentResponse(item.Id, item.TaskItemId, item.UploadedByUserId, item.UploadedByUser.DisplayName,
                 item.FileName, item.StorageKey, item.ContentType, item.SizeBytes, item.UploadedAtUtc)).SingleAsync(ct));
     }
 
-    private static async Task<IResult> DeleteAttachment(Guid id, TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
+    private static async Task<IResult> DeleteAttachment(Guid id, TaskTrackerDbContext db, IAttachmentFileStorage fileStorage, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var attachment = await db.Attachments.FindAsync([id], ct);
         if (attachment is null) return NotFound("Attachment", id);
         db.Attachments.Remove(attachment);
         var error = await SaveChanges(db, loggerFactory, ct);
-        return error ?? Results.NoContent();
+        if (error is not null) return error;
+        if (Guid.TryParseExact(attachment.StorageKey, "N", out _))
+            await fileStorage.DeleteAsync(attachment.StorageKey, ct);
+        return Results.NoContent();
     }
 
     private static async Task<IResult?> ValidateAttachment(AttachmentRequest request, TaskTrackerDbContext db, CancellationToken ct)
@@ -435,6 +500,22 @@ public static class ApiEndpoints
 
     private static async Task<bool> IsProjectParticipant(TaskTrackerDbContext db, Guid projectId, Guid ownerUserId, Guid userId, CancellationToken ct) =>
         ownerUserId == userId || await db.ProjectMembers.AnyAsync(member => member.ProjectId == projectId && member.UserId == userId, ct);
+
+    private static async Task DeleteStoredFiles(IEnumerable<string> storageKeys, IAttachmentFileStorage fileStorage, ILogger logger, CancellationToken ct)
+    {
+        foreach (var storageKey in storageKeys.Where(key => Guid.TryParseExact(key, "N", out _)).Distinct(StringComparer.Ordinal))
+        {
+            try
+            {
+                await fileStorage.DeleteAsync(storageKey, ct);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger.LogError(exception, "Failed to remove attachment content {StorageKey} after deleting its database record.", storageKey);
+                throw;
+            }
+        }
+    }
 
     private static async Task<IResult?> SaveChanges(TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
     {

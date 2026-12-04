@@ -1,9 +1,11 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-# Visual Studio Version 17
-VisualStudioVersion = 17.0.31903.59
+# Visual Studio Version 18
+VisualStudioVersion = 18.13.12412.241 insiders
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TaskTracker.Api", "TaskTracker.Api\TaskTracker.Api.csproj", "{6D9F8BB2-6609-4895-B441-8B062E8B4A0E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TaskTracker.Api.Tests", "TaskTracker.Api.Tests\TaskTracker.Api.Tests.csproj", "{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -27,6 +29,18 @@ Global
 		{6D9F8BB2-6609-4895-B441-8B062E8B4A0E}.Release|x64.Build.0 = Release|Any CPU
 		{6D9F8BB2-6609-4895-B441-8B062E8B4A0E}.Release|x86.ActiveCfg = Release|Any CPU
 		{6D9F8BB2-6609-4895-B441-8B062E8B4A0E}.Release|x86.Build.0 = Release|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Debug|x64.Build.0 = Debug|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Debug|x86.Build.0 = Debug|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Release|x64.ActiveCfg = Release|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Release|x64.Build.0 = Release|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Release|x86.ActiveCfg = Release|Any CPU
+		{D57B2CD2-69AA-050A-1394-C4DF0B13CD41}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
