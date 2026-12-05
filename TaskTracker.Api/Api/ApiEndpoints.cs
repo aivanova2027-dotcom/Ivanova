@@ -1,7 +1,10 @@
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Domain;
+using TaskTracker.Api.Integrations;
 using TaskTracker.Api.Storage;
 using DomainAttachment = TaskTracker.Api.Domain.Attachment;
 using WorkTaskStatus = TaskTracker.Api.Domain.TaskStatus;
@@ -35,6 +38,7 @@ public static class ApiEndpoints
         tasks.MapGet("/{id:guid}", GetTask);
         tasks.MapPost("", CreateTask);
         tasks.MapPut("/{id:guid}", UpdateTask);
+        tasks.MapPatch("/{id:guid}/status", UpdateTaskStatus);
         tasks.MapDelete("/{id:guid}", DeleteTask);
         tasks.MapPost("/{taskItemId:guid}/attachments", UploadAttachment).DisableAntiforgery();
 
@@ -45,6 +49,10 @@ public static class ApiEndpoints
         comments.MapPut("/{id:guid}", UpdateComment);
         comments.MapDelete("/{id:guid}", DeleteComment);
 
+        api.MapGet("/dashboard", GetDashboard);
+        api.MapGet("/notifications", GetNotifications);
+        api.MapPost("/integrations/webhook/test", TestWebhook);
+
         var attachments = api.MapGroup("/attachments");
         attachments.MapGet("", GetAttachments);
         attachments.MapGet("/{id:guid}/file", DownloadAttachmentFile);
@@ -52,6 +60,45 @@ public static class ApiEndpoints
         attachments.MapPost("", CreateAttachment);
         attachments.MapPut("/{id:guid}", UpdateAttachment);
         attachments.MapDelete("/{id:guid}", DeleteAttachment);
+    }
+
+    private static async Task<IResult> GetDashboard(TaskTrackerDbContext db, IMemoryCache cache, CancellationToken ct)
+    {
+        const string cacheKey = "TaskTracker:Dashboard";
+        if (cache.TryGetValue(cacheKey, out DashboardResponse? cached)) return Results.Ok(cached);
+
+        var response = new DashboardResponse(
+            await db.Users.AsNoTracking().CountAsync(ct),
+            await db.Projects.AsNoTracking().CountAsync(ct),
+            await db.Tasks.AsNoTracking().CountAsync(ct),
+            await db.Tasks.AsNoTracking().CountAsync(task => task.Status != Domain.TaskStatus.Done, ct),
+            await db.Tasks.AsNoTracking().CountAsync(task => task.Status == Domain.TaskStatus.Done, ct));
+        cache.Set(cacheKey, response, TimeSpan.FromSeconds(30));
+        return Results.Ok(response);
+    }
+
+    private static IResult GetNotifications(NotificationStore notifications) => Results.Ok(notifications.GetAll());
+
+    private static async Task<IResult> TestWebhook(IntegrationWebhookTestRequest request, IConfiguration configuration, HttpClient httpClient, CancellationToken ct)
+    {
+        var url = string.IsNullOrWhiteSpace(request.Url) ? configuration["Integrations:WebhookUrl"] : request.Url;
+        if (string.IsNullOrWhiteSpace(url)) return Results.BadRequest(new { message = "Webhook URL is not configured." });
+
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, url);
+        httpRequest.Headers.TryAddWithoutValidation("X-TaskTracker-Event", "integration.test");
+        httpRequest.Content = JsonContent.Create(new { eventName = "integration.test", message = "TaskTracker webhook test", sentAtUtc = DateTime.UtcNow });
+
+        try
+        {
+            using var response = await httpClient.SendAsync(httpRequest, ct);
+            if (!response.IsSuccessStatusCode)
+                return Results.Problem(statusCode: StatusCodes.Status502BadGateway, title: "Webhook test failed", detail: $"External endpoint returned {(int)response.StatusCode}.");
+            return Results.Ok(new { delivered = true, url });
+        }
+        catch (Exception exception)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status502BadGateway, title: "Webhook test failed", detail: exception.Message);
+        }
     }
 
     private static async Task<IResult> GetUsers(TaskTrackerDbContext db, CancellationToken ct) =>
@@ -201,13 +248,15 @@ public static class ApiEndpoints
         return error ?? Results.NoContent();
     }
 
-    private static async Task<IResult> GetTasks(Guid? projectId, WorkTaskStatus? status, TaskTrackerDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetTasks(Guid? projectId, WorkTaskStatus? status, int? skip, int? take, TaskTrackerDbContext db, CancellationToken ct)
     {
         if (status.HasValue && !Enum.IsDefined(status.Value)) return Invalid("status", "Status is not supported.");
         var query = db.Tasks.AsNoTracking().AsQueryable();
         if (projectId.HasValue) query = query.Where(task => task.ProjectId == projectId.Value);
         if (status.HasValue) query = query.Where(task => task.Status == status.Value);
-        return Results.Ok(await query.OrderBy(task => task.CreatedAtUtc).Select(task => new TaskResponse(task.Id, task.ProjectId,
+        var offset = Math.Max(skip ?? 0, 0);
+        var pageSize = Math.Clamp(take ?? 100, 1, 500);
+        return Results.Ok(await query.OrderBy(task => task.CreatedAtUtc).Skip(offset).Take(pageSize).Select(task => new TaskResponse(task.Id, task.ProjectId,
             task.Title, task.Description, task.Status, task.Priority, task.AssigneeUserId, task.Assignee == null ? null : task.Assignee.DisplayName,
             task.CreatedByUserId, task.CreatedByUser.DisplayName, task.DueAtUtc, task.CreatedAtUtc, task.UpdatedAtUtc)).ToListAsync(ct));
     }
@@ -262,6 +311,21 @@ public static class ApiEndpoints
         task.AssigneeUserId = request.AssigneeUserId;
         task.CreatedByUserId = request.CreatedByUserId;
         task.DueAtUtc = NormalizeUtc(request.DueAtUtc);
+        task.UpdatedAtUtc = DateTime.UtcNow;
+        var error = await SaveChanges(db, loggerFactory, ct);
+        if (error is not null) return error;
+        return Results.Ok(await db.Tasks.AsNoTracking().Where(item => item.Id == id)
+            .Select(item => new TaskResponse(item.Id, item.ProjectId, item.Title, item.Description, item.Status, item.Priority,
+                item.AssigneeUserId, item.Assignee == null ? null : item.Assignee.DisplayName, item.CreatedByUserId,
+                item.CreatedByUser.DisplayName, item.DueAtUtc, item.CreatedAtUtc, item.UpdatedAtUtc)).SingleAsync(ct));
+    }
+
+    private static async Task<IResult> UpdateTaskStatus(Guid id, TaskStatusRequest request, TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
+    {
+        var task = await db.Tasks.FindAsync([id], ct);
+        if (task is null) return NotFound("Task", id);
+        if (!Enum.IsDefined(request.Status)) return Invalid("status", "Status is not supported.");
+        task.Status = request.Status;
         task.UpdatedAtUtc = DateTime.UtcNow;
         var error = await SaveChanges(db, loggerFactory, ct);
         if (error is not null) return error;

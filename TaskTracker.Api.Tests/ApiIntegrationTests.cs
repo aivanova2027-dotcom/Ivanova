@@ -33,6 +33,11 @@ public sealed class ApiIntegrationTests(TestApplicationFactory factory) : IClass
 
         var health = await _client.GetFromJsonAsync<JsonElement>("/api/health");
         Assert.Equal("Running", health.GetProperty("status").GetString());
+
+        using var dashboard = await _client.GetAsync("/api/dashboard");
+        Assert.Equal(HttpStatusCode.OK, dashboard.StatusCode);
+        using var notifications = await _client.GetAsync("/api/notifications");
+        Assert.Equal(HttpStatusCode.OK, notifications.StatusCode);
     }
 
     [Fact]
@@ -240,7 +245,8 @@ public sealed class TestApplicationFactory : WebApplicationFactory<Program>
         {
             ["ConnectionStrings:DefaultConnection"] = $"Data Source={Path.Combine(_testDirectory, "tests.db")}",
             ["FileStorage:RootPath"] = Path.Combine(_testDirectory, "uploads"),
-            ["FileStorage:MaxFileSizeBytes"] = "1024"
+            ["FileStorage:MaxFileSizeBytes"] = "1024",
+            ["Integrations:EnableOverdueScan"] = "false"
         }));
         builder.ConfigureServices(services =>
         {

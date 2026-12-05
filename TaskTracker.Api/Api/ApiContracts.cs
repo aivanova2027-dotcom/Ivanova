@@ -19,6 +19,7 @@ public sealed record TaskRequest(
     Guid? AssigneeUserId,
     Guid CreatedByUserId,
     DateTime? DueAtUtc);
+public sealed record TaskStatusRequest(TaskTracker.Api.Domain.TaskStatus Status);
 public sealed record TaskResponse(
     Guid Id,
     Guid ProjectId,
@@ -35,6 +36,9 @@ public sealed record TaskResponse(
     DateTime UpdatedAtUtc);
 
 public sealed record CommentRequest(Guid TaskItemId, Guid AuthorUserId, string? Body);
+
+public sealed record DashboardResponse(int UserCount, int ProjectCount, int TaskCount, int ActiveTaskCount, int DoneTaskCount);
+public sealed record IntegrationWebhookTestRequest(string? Url);
 public sealed record CommentResponse(Guid Id, Guid TaskItemId, Guid AuthorUserId, string AuthorName, string Body, DateTime CreatedAtUtc);
 
 public sealed record AttachmentRequest(

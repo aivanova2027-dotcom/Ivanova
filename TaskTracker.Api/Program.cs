@@ -3,11 +3,17 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 using TaskTracker.Api.Api;
 using TaskTracker.Api.Data;
+using TaskTracker.Api.Integrations;
 using TaskTracker.Api.Storage;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddProblemDetails();
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient();
+builder.Services.AddHttpClient<IWebhookPublisher, WebhookPublisher>();
+builder.Services.AddSingleton<NotificationStore>();
+builder.Services.AddHostedService<OverdueTaskBackgroundService>();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 var maxFileSize = builder.Configuration.GetValue<long>("FileStorage:MaxFileSizeBytes", 10 * 1024 * 1024);

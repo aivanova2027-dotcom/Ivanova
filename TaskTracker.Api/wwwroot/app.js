@@ -108,11 +108,23 @@ function renderBoard() {
   updateTaskAssignees();
 }
 
+async function loadStage4() {
+  try {
+    const [dashboard, notifications] = await Promise.all([
+      api("/api/dashboard"),
+      api("/api/notifications")
+    ]);
+    $("#stage4-dashboard").innerHTML = `<div class="team-row"><span><strong>${dashboard.userCount}</strong><small>Користувачів</small></span></div><div class="team-row"><span><strong>${dashboard.projectCount}</strong><small>Проєктів</small></span></div><div class="team-row"><span><strong>${dashboard.taskCount}</strong><small>Задач</small></span></div><div class="team-row"><span><strong>${dashboard.activeTaskCount}</strong><small>Активних задач</small></span></div><div class="team-row"><span><strong>${dashboard.doneTaskCount}</strong><small>Виконано</small></span></div>`;
+    $("#stage4-notifications").innerHTML = notifications.length ? notifications.map((item) => `<div class="team-row"><span><strong>${escapeHtml(item.message)}</strong><small>${new Date(item.createdAtUtc).toLocaleString("uk-UA")}</small></span></div>`).join("") : '<p class="empty">Прострочених задач поки немає.</p>';
+  } catch (error) { showNotice(error.message, "error"); }
+}
+
 const pageTitles = {
   overview: ["РОБОЧИЙ ПРОСТІР", "Огляд"],
   projects: ["ПЛАНУВАННЯ", "Проєкти"],
   tasks: ["ВИКОНАННЯ", "Задачі"],
-  team: ["УЧАСНИКИ", "Команда"]
+  team: ["УЧАСНИКИ", "Команда"],
+  integrations: ["СИСТЕМНІ ІНТЕГРАЦІЇ", "Інтеграції"]
 };
 
 function navigateTo(page) {
@@ -130,6 +142,7 @@ function navigateTo(page) {
   });
   $("#page-eyebrow").textContent = pageTitles[page][0];
   $("#page-title").textContent = pageTitles[page][1];
+  if (page === "integrations") loadStage4();
 }
 
 function showTaskForm() {
@@ -166,6 +179,8 @@ async function openTask(taskId) {
   $("#task-detail-form [name=description]").value = task.description || "";
   $("#task-detail-form [name=status]").value = task.status;
   $("#task-detail-form [name=priority]").value = task.priority;
+  $("#start-task").hidden = task.status !== "Todo";
+  $("#complete-task").hidden = task.status === "Done";
   const project = state.projects.find((item) => item.id === task.projectId);
   state.projectMembers = project ? await api(`/api/projects/${project.id}/members`) : [];
   $("#task-detail-form [name=dueAtUtc]").value = task.dueAtUtc ? new Date(task.dueAtUtc).toISOString().slice(0, 10) : "";
@@ -175,42 +190,54 @@ async function openTask(taskId) {
   ]);
   $("#comments").innerHTML = comments.length ? comments.map((comment) => `<div class="list-row"><div>${escapeHtml(comment.body)}<small>${escapeHtml(comment.authorName)}</small></div></div>`).join("") : '<p class="empty">Коментарів ще немає.</p>';
   $("#attachments").innerHTML = attachments.length ? attachments.map((attachment) => `<div class="list-row"><div><a href="/api/attachments/${attachment.id}/file" target="_blank" rel="noreferrer">${escapeHtml(attachment.fileName)}</a><small>${attachment.sizeBytes} байт · ${escapeHtml(attachment.uploadedByName)}</small></div><button type="button" data-delete-attachment="${attachment.id}">Видалити</button></div>`).join("") : '<p class="empty">Файлів ще немає.</p>';
-  $("#task-dialog").showModal();
+  if (!$("#task-dialog").open) $("#task-dialog").showModal();
 }
 
 document.querySelectorAll(".nav-link").forEach((link) => link.addEventListener("click", () => navigateTo(link.dataset.page)));
 document.querySelectorAll("[data-go]").forEach((button) => button.addEventListener("click", () => navigateTo(button.dataset.go)));
 $("#quick-add-task").addEventListener("click", showTaskForm);
 $("#board-add-task").addEventListener("click", showTaskForm);
-$("#hide-task-form").addEventListener("click", () => { $("#task-form").hidden = true; $("#task-form").reset(); });
+$("#hide-task-form").addEventListener("click", () => { const form = $("#task-form"); if (form) { form.hidden = true; form.reset(); } });
 $("#show-project-form").addEventListener("click", () => { $("#project-create-panel").hidden = false; $("#project-form [name=name]").focus(); });
-$("#hide-project-form").addEventListener("click", () => { $("#project-create-panel").hidden = true; $("#project-form").reset(); });
+$("#hide-project-form").addEventListener("click", () => { const form = $("#project-form"); if (form) { $("#project-create-panel").hidden = true; form.reset(); } });
 $("#show-user-form").addEventListener("click", () => { $("#user-create-panel").hidden = false; $("#user-form [name=displayName]").focus(); });
-$("#hide-user-form").addEventListener("click", () => { $("#user-create-panel").hidden = true; $("#user-form").reset(); });
+$("#hide-user-form").addEventListener("click", () => { const form = $("#user-form"); if (form) { $("#user-create-panel").hidden = true; form.reset(); } });
 $("#project-filter").addEventListener("change", renderBoard);
 $("#task-search").addEventListener("input", renderBoard);
-$("#refresh").addEventListener("click", () => loadData().catch((error) => showNotice(error.message, "error")));
+$("#test-webhook").addEventListener("click", async () => {
+  const url = window.prompt("Введіть URL webhook-endpoint:", "http://localhost:5678/webhook");
+  if (!url) return;
+  try {
+    await api("/api/integrations/webhook/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
+    showNotice("Webhook успішно перевірено.");
+  } catch (error) { showNotice(error.message, "error"); }
+});
+$("#refresh").addEventListener("click", () => Promise.all([loadData(), loadStage4()]).catch((error) => showNotice(error.message, "error")));
+
 $("#user-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  try { await api("/api/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(formValues(event.currentTarget)) }); event.currentTarget.reset(); $("#user-create-panel").hidden = true; await loadData(); showNotice("Учасника додано до команди."); }
+  const form = event.currentTarget;
+  try { await api("/api/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(formValues(form)) }); form.reset(); $("#user-create-panel").hidden = true; await loadData(); showNotice("Учасника додано до команди."); }
   catch (error) { showNotice(error.message, "error"); }
 });
 $("#project-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const values = formValues(event.currentTarget);
-  try { await api("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...values, ownerUserId: values.ownerUserId }) }); event.currentTarget.reset(); $("#project-create-panel").hidden = true; await loadData(); showNotice("Проєкт створено."); }
+  const form = event.currentTarget;
+  const values = formValues(form);
+  try { await api("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...values, ownerUserId: values.ownerUserId }) }); form.reset(); $("#project-create-panel").hidden = true; await loadData(); showNotice("Проєкт створено."); }
   catch (error) { showNotice(error.message, "error"); }
 });
 $("#task-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const form = event.currentTarget;
   const project = state.projects.find((item) => item.id === $("#project-filter").value) || state.projects[0];
   if (!project) return showNotice("Спершу створіть проєкт.", "error");
-  const values = formValues(event.currentTarget);
+  const values = formValues(form);
   const participantIds = new Set([project.ownerUserId, ...(state.projectMembersById[project.id] || []).map((member) => member.userId)]);
   if (values.assigneeUserId && !participantIds.has(values.assigneeUserId)) return showNotice("Спершу додайте виконавця до цього проєкту.", "error");
   try {
     await api("/api/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: project.id, title: values.title, status: "Todo", priority: values.priority, assigneeUserId: values.assigneeUserId || null, createdByUserId: project.ownerUserId, dueAtUtc: values.dueAtUtc ? `${values.dueAtUtc}T00:00:00Z` : null }) });
-    event.currentTarget.reset(); await loadData(); $("#project-filter").value = project.id; renderBoard(); showNotice("Задачу створено.");
+    form.reset(); await loadData(); $("#project-filter").value = project.id; renderBoard(); showNotice("Задачу створено.");
   } catch (error) { showNotice(error.message, "error"); }
 });
 $("#overview-projects").addEventListener("click", (event) => {
@@ -250,6 +277,22 @@ $("#projects").addEventListener("click", async (event) => {
   } catch (error) { showNotice(error.message, "error"); }
 });
 $("#board").addEventListener("click", (event) => { const card = event.target.closest("[data-task]"); if (card) openTask(card.dataset.task).catch((error) => showNotice(error.message, "error")); });
+async function changeTaskStatus(status) {
+  const task = state.currentTask;
+  if (!task) return;
+  const buttons = [$("#start-task"), $("#complete-task")];
+  buttons.forEach((button) => button.disabled = true);
+  try {
+    await api(`/api/tasks/${task.id}/status`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) });
+    await loadData();
+    await openTask(task.id);
+    showNotice(status === "Done" ? "Задачу закрито." : "Задачу взято в роботу.");
+  } catch (error) { showNotice(error.message, "error"); }
+  finally { buttons.forEach((button) => button.disabled = false); }
+}
+
+$("#start-task").addEventListener("click", () => changeTaskStatus("InProgress"));
+$("#complete-task").addEventListener("click", () => changeTaskStatus("Done"));
 $("#save-task").addEventListener("click", async () => {
   const task = state.currentTask;
   if (!task) return;
@@ -267,15 +310,17 @@ $("#delete-task").addEventListener("click", async () => {
 $("#comment-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!state.currentTask) return;
-  const values = formValues(event.currentTarget);
-  try { await api("/api/comments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskItemId: state.currentTask.id, authorUserId: values.authorUserId, body: values.body }) }); event.currentTarget.reset(); await openTask(state.currentTask.id); showNotice("Коментар додано."); }
+  const form = event.currentTarget;
+  const values = formValues(form);
+  try { await api("/api/comments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskItemId: state.currentTask.id, authorUserId: values.authorUserId, body: values.body }) }); form.reset(); await openTask(state.currentTask.id); showNotice("Коментар додано."); }
   catch (error) { showNotice(error.message, "error"); }
 });
 $("#upload-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!state.currentTask) return;
-  const data = new FormData(event.currentTarget);
-  try { await api(`/api/tasks/${state.currentTask.id}/attachments?uploadedByUserId=${encodeURIComponent(data.get("uploadedByUserId"))}`, { method: "POST", body: data }); event.currentTarget.reset(); await openTask(state.currentTask.id); showNotice("Файл завантажено."); }
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  try { await api(`/api/tasks/${state.currentTask.id}/attachments?uploadedByUserId=${encodeURIComponent(data.get("uploadedByUserId"))}`, { method: "POST", body: data }); form.reset(); await openTask(state.currentTask.id); showNotice("Файл завантажено."); }
   catch (error) { showNotice(error.message, "error"); }
 });
 $("#attachments").addEventListener("click", async (event) => {
