@@ -28,7 +28,17 @@ dotnet restore
 dotnet run --project TaskTracker.Api
 ```
 
-SQLite налаштований у `TaskTracker.Api/appsettings.json`. Під час запуску база створюється автоматично через EF Core `EnsureCreated`; для зміни вже створеної схеми використовуйте міграції перед розгортанням.
+SQLite налаштований у `TaskTracker.Api/appsettings.json`. Під час запуску схема створюється та оновлюється через EF Core migrations. Для наявної бази попередньої версії застосунок одноразово реєструє сумісність із початковою міграцією, не видаляючи дані.
+
+У середовищі Development Swagger UI доступний за адресою `http://localhost:5279/swagger`. Перелік маршрутів і контракти запитів/відповідей публікуються у `/swagger/v1/swagger.json`.
+
+Для роботи з міграціями:
+
+```powershell
+dotnet tool restore
+dotnet ef migrations list --project TaskTracker.Api
+dotnet ef database update --project TaskTracker.Api
+```
 
 ## CRUD API
 
@@ -36,7 +46,7 @@ SQLite налаштований у `TaskTracker.Api/appsettings.json`. Під ч
 
 - `/api/users` — користувачі; адреса email зберігається в нижньому регістрі й має бути унікальною.
 - `/api/projects` — проєкти; власником може бути `Admin` або `ProjectManager`.
-- `/api/tasks` — задачі; фільтри списку: `?projectId={guid}` і `?status=InProgress`.
+- `/api/tasks` — задачі; фільтри: `?projectId={guid}` і `?status=InProgress`; пагінація: `?skip=0&take=20`; сортування: `?sortBy=title&sortOrder=asc`. Дозволені поля: `createdAtUtc`, `updatedAtUtc`, `dueAtUtc`, `title`, `status`, `priority`; напрямок — `asc` або `desc`.
 - `/api/comments` — коментарі; фільтр списку: `?taskItemId={guid}`.
 - `/api/attachments` — CRUD метаданих вкладень; фільтр списку: `?taskItemId={guid}`.
 - `POST /api/tasks/{taskItemId}/attachments?uploadedByUserId={guid}`, `GET /api/attachments/{id}/file` — завантаження/читання фізичного файла.
@@ -48,8 +58,10 @@ SQLite налаштований у `TaskTracker.Api/appsettings.json`. Під ч
 ## Етап 3: документація, тести та інтерфейс
 
 - Робочий вебінтерфейс: `http://localhost:5279/` після запуску. Керуйте командою та проєктами, додавайте учасників, створюйте й редагуйте задачі на дошці, залишайте коментарі та додавайте файли.
-- Файли розміщуються у `TaskTracker.Api/uploads` (налаштування `FileStorage:RootPath`), граничний розмір — 10 MiB (`FileStorage:MaxFileSizeBytes`).
+- Файли розміщуються у `TaskTracker.Api/uploads` (налаштування `FileStorage:RootPath`), граничний розмір — 10 MiB (`FileStorage:MaxFileSizeBytes`). Завантаження приймає тільки PNG/JPG/JPEG із відповідним MIME-типом і коректною сигнатурою зображення.
 - API/інструкції: [API.md](API.md).
+- Swagger UI описує всі API-маршрути, параметри, request body, відповіді та multipart-завантаження: `http://localhost:5279/swagger` у Development.
+- EF Core migrations застосовуються автоматично під час запуску; початкова схема збережена в `TaskTracker.Api/Data/Migrations`.
 - Автоматизовані інтеграційні тести з окремими SQLite та файловим сховищем: `dotnet test TaskTracker.sln`.
 
 ## Етап 4: фонові задачі, інтеграції та оптимізація

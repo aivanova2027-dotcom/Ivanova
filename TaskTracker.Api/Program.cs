@@ -9,6 +9,9 @@ using TaskTracker.Api.Storage;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddProblemDetails();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(options =>
+    options.SwaggerDoc("v1", new Microsoft.OpenApi.OpenApiInfo { Title = "TaskTracker API", Version = "v1" }));
 builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient<IWebhookPublisher, WebhookPublisher>();
@@ -28,6 +31,11 @@ builder.Services.AddSingleton<IAttachmentFileStorage, LocalAttachmentFileStorage
 var app = builder.Build();
 
 app.UseExceptionHandler();
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI(options => options.SwaggerEndpoint("/swagger/v1/swagger.json", "TaskTracker API v1"));
+}
 app.UseHttpsRedirection();
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -35,7 +43,7 @@ app.UseStaticFiles();
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<TaskTrackerDbContext>();
-    await db.Database.EnsureCreatedAsync();
+    await TaskTrackerDatabaseInitializer.InitializeAsync(db);
 }
 
 app.MapTaskTrackerApi();
@@ -44,7 +52,7 @@ app.MapGet("/api/health", () => Results.Ok(new
     name = "TaskTracker API",
     status = "Running",
     api = "/api"
-}));
+})).WithTags("System").WithSummary("Check API health and availability.");
 
 app.Run();
 

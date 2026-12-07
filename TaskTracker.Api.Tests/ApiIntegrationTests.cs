@@ -19,17 +19,54 @@ public sealed class ApiIntegrationTests(TestApplicationFactory factory) : IClass
     private readonly HttpClient _client = factory.CreateClient();
 
     [Fact]
+    public async Task LegacyDatabaseIsAdoptedByMigrationsWithoutLosingData()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<TaskTrackerDbContext>().UseSqlite(connection).Options;
+        var userId = Guid.NewGuid();
+        await using (var legacyDb = new TaskTrackerDbContext(options))
+        {
+            await legacyDb.Database.EnsureCreatedAsync();
+            legacyDb.Users.Add(new TaskTracker.Api.Domain.User
+            {
+                Id = userId,
+                DisplayName = "Legacy user",
+                Email = $"legacy-{userId:N}@example.test"
+            });
+            await legacyDb.SaveChangesAsync();
+        }
+
+        await using var migratedDb = new TaskTrackerDbContext(options);
+        await TaskTrackerDatabaseInitializer.InitializeAsync(migratedDb);
+        Assert.Equal("Legacy user", (await migratedDb.Users.SingleAsync(user => user.Id == userId)).DisplayName);
+        Assert.Single(await migratedDb.Database.GetAppliedMigrationsAsync());
+    }
+
+    [Fact]
     public async Task DashboardAndHealthEndpointsAreAvailable()
     {
-        using var dashboard = await _client.GetAsync("/");
-        Assert.Equal(HttpStatusCode.OK, dashboard.StatusCode);
-        Assert.Equal("text/html", dashboard.Content.Headers.ContentType?.MediaType);
-        Assert.Contains("Task Tracker", await dashboard.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        using var webDashboard = await _client.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, webDashboard.StatusCode);
+        Assert.Equal("text/html", webDashboard.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("Task Tracker", await webDashboard.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         using var script = await _client.GetAsync("/app.js");
         Assert.Equal(HttpStatusCode.OK, script.StatusCode);
         Assert.Contains("/api/tasks", await script.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         using var styles = await _client.GetAsync("/dashboard.css");
         Assert.Equal(HttpStatusCode.OK, styles.StatusCode);
+        using var swaggerUi = await _client.GetAsync("/swagger/index.html");
+        Assert.Equal(HttpStatusCode.OK, swaggerUi.StatusCode);
+        using var swaggerDocumentResponse = await _client.GetAsync("/swagger/v1/swagger.json");
+        Assert.Equal(HttpStatusCode.OK, swaggerDocumentResponse.StatusCode);
+        var swaggerDocument = await swaggerDocumentResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(swaggerDocument.GetProperty("paths").TryGetProperty("/api/tasks", out var taskPath));
+        var taskGetParameters = taskPath.GetProperty("get").GetProperty("parameters");
+        Assert.Contains(taskGetParameters.EnumerateArray(), parameter => parameter.GetProperty("name").GetString() == "sortBy");
+        var uploadOperation = swaggerDocument.GetProperty("paths").GetProperty("/api/tasks/{taskItemId}/attachments").GetProperty("post");
+        var uploadSchema = uploadOperation.GetProperty("requestBody").GetProperty("content").GetProperty("multipart/form-data").GetProperty("schema");
+        Assert.Equal("binary", uploadSchema.GetProperty("properties").GetProperty("file").GetProperty("format").GetString());
+        Assert.True(uploadOperation.GetProperty("responses").TryGetProperty("201", out _));
 
         var health = await _client.GetFromJsonAsync<JsonElement>("/api/health");
         Assert.Equal("Running", health.GetProperty("status").GetString());
@@ -47,17 +84,17 @@ public sealed class ApiIntegrationTests(TestApplicationFactory factory) : IClass
         var user = await CreateUser($"manager-{suffix}@example.test", "ProjectManager");
         var project = await CreateProject(user.Id, $"Files {suffix}");
         var task = await CreateTask(project.Id, user.Id, $"Upload {suffix}");
-        var contents = Encoding.UTF8.GetBytes("stage three attachment content");
-        var attachment = await UploadFile(task.Id, user.Id, "../evidence.txt", contents);
+        var contents = CreateJpegBytes("stage three attachment content");
+        var attachment = await UploadFile(task.Id, user.Id, "../evidence.jpg", contents);
 
-        Assert.Equal("evidence.txt", attachment.FileName);
+        Assert.Equal("evidence.jpg", attachment.FileName);
         Assert.Equal(contents.Length, attachment.SizeBytes);
         var storedFile = Path.Combine(factory.UploadDirectory, attachment.StorageKey);
         Assert.True(File.Exists(storedFile));
         using (var download = await _client.GetAsync($"/api/attachments/{attachment.Id}/file"))
         {
             Assert.Equal(HttpStatusCode.OK, download.StatusCode);
-            Assert.Equal("evidence.txt", download.Content.Headers.ContentDisposition?.FileNameStar ?? download.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+            Assert.Equal("evidence.jpg", download.Content.Headers.ContentDisposition?.FileNameStar ?? download.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
             Assert.Equal(contents, await download.Content.ReadAsByteArrayAsync());
         }
 
@@ -75,7 +112,7 @@ public sealed class ApiIntegrationTests(TestApplicationFactory factory) : IClass
         var user = await CreateUser($"manager-{suffix}@example.test", "ProjectManager");
         var project = await CreateProject(user.Id, $"Delete file {suffix}");
         var task = await CreateTask(project.Id, user.Id, $"Task {suffix}");
-        var attachment = await UploadFile(task.Id, user.Id, "remove.txt", Encoding.UTF8.GetBytes("remove me"));
+        var attachment = await UploadFile(task.Id, user.Id, "remove.jpg", CreateJpegBytes("remove me"));
         var storedFile = Path.Combine(factory.UploadDirectory, attachment.StorageKey);
         Assert.True(File.Exists(storedFile));
 
@@ -140,11 +177,49 @@ public sealed class ApiIntegrationTests(TestApplicationFactory factory) : IClass
         var task = await CreateTask(project.Id, user.Id, $"Task {suffix}");
         using var multipart = new MultipartFormDataContent();
         using var file = new ByteArrayContent(new byte[1025]);
-        file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        multipart.Add(file, "file", "too-large.bin");
+        file.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        multipart.Add(file, "file", "too-large.png");
 
         using var response = await _client.PostAsync($"/api/tasks/{task.Id}/attachments?uploadedByUserId={user.Id}", multipart);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task UploadRejectsUnsupportedExtensionsAndMismatchedImageSignatures()
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var user = await CreateUser($"manager-{suffix}@example.test", "ProjectManager");
+        var project = await CreateProject(user.Id, $"Image validation {suffix}");
+        var task = await CreateTask(project.Id, user.Id, $"Task {suffix}");
+
+        using var unsupportedPdf = await PostRawFile(task.Id, user.Id, "document.pdf", "application/pdf", Encoding.UTF8.GetBytes("not an image"));
+        Assert.Equal(HttpStatusCode.BadRequest, unsupportedPdf.StatusCode);
+        using var unsupportedDocx = await PostRawFile(task.Id, user.Id, "document.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Encoding.UTF8.GetBytes("not an image"));
+        Assert.Equal(HttpStatusCode.BadRequest, unsupportedDocx.StatusCode);
+
+        using var invalidSignature = await PostRawFile(task.Id, user.Id, "fake.jpg", "image/jpeg", Encoding.UTF8.GetBytes("not a JPEG"));
+        Assert.Equal(HttpStatusCode.BadRequest, invalidSignature.StatusCode);
+
+        using var wrongMimeType = await PostRawFile(task.Id, user.Id, "fake.jpg", "image/png", CreateJpegBytes("wrong MIME"));
+        Assert.Equal(HttpStatusCode.BadRequest, wrongMimeType.StatusCode);
+
+        using var validPng = await PostRawFile(task.Id, user.Id, "valid.png", "image/png", CreatePngBytes("valid PNG"));
+        Assert.Equal(HttpStatusCode.Created, validPng.StatusCode);
+    }
+
+    [Fact]
+    public async Task TasksCanBeSortedAndRejectUnsupportedSortFields()
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var user = await CreateUser($"manager-{suffix}@example.test", "ProjectManager");
+        var project = await CreateProject(user.Id, $"Sorting {suffix}");
+        await CreateTask(project.Id, user.Id, "Alpha task");
+        await CreateTask(project.Id, user.Id, "Zulu task");
+
+        var descending = await _client.GetFromJsonAsync<TaskResponse[]>($"/api/tasks?projectId={project.Id}&sortBy=title&sortOrder=desc&take=1");
+        Assert.Equal("Zulu task", Assert.Single(descending!).Title);
+        using var invalidSort = await _client.GetAsync($"/api/tasks?projectId={project.Id}&sortBy=unknown");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidSort.StatusCode);
     }
 
     [Fact]
@@ -215,15 +290,22 @@ public sealed class ApiIntegrationTests(TestApplicationFactory factory) : IClass
 
     private async Task<AttachmentResponse> UploadFile(Guid taskId, Guid userId, string fileName, byte[] contents)
     {
-        using var multipart = new MultipartFormDataContent();
-        using var file = new ByteArrayContent(contents);
-        file.Headers.ContentType = new MediaTypeHeaderValue("text/plain");
-        multipart.Add(file, "file", fileName);
-
-        using var response = await _client.PostAsync($"/api/tasks/{taskId}/attachments?uploadedByUserId={userId}", multipart);
+        using var response = await PostRawFile(taskId, userId, fileName, "image/jpeg", contents);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<AttachmentResponse>())!;
     }
+
+    private Task<HttpResponseMessage> PostRawFile(Guid taskId, Guid userId, string fileName, string contentType, byte[] contents)
+    {
+        var multipart = new MultipartFormDataContent();
+        var file = new ByteArrayContent(contents);
+        file.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        multipart.Add(file, "file", fileName);
+        return _client.PostAsync($"/api/tasks/{taskId}/attachments?uploadedByUserId={userId}", multipart);
+    }
+
+    private static byte[] CreateJpegBytes(string contents) => [0xFF, 0xD8, 0xFF, .. Encoding.UTF8.GetBytes(contents)];
+    private static byte[] CreatePngBytes(string contents) => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, .. Encoding.UTF8.GetBytes(contents)];
 
     private sealed record UserResponse(Guid Id, string DisplayName, string Email, string Role, DateTime CreatedAtUtc);
     private sealed record ProjectResponse(Guid Id, string Name, string? Description, Guid OwnerUserId, string OwnerName, DateTime CreatedAtUtc, int MemberCount, int TaskCount);

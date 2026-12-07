@@ -16,50 +16,56 @@ public static class ApiEndpoints
     public static void MapTaskTrackerApi(this IEndpointRouteBuilder endpoints)
     {
         var api = endpoints.MapGroup("/api");
-        var users = api.MapGroup("/users");
-        users.MapGet("", GetUsers);
-        users.MapGet("/{id:guid}", GetUser);
-        users.MapPost("", CreateUser);
-        users.MapPut("/{id:guid}", UpdateUser);
-        users.MapDelete("/{id:guid}", DeleteUser);
+        var users = api.MapGroup("/users").WithTags("Users");
+        users.MapGet("", GetUsers).Produces<List<UserResponse>>();
+        users.MapGet("/{id:guid}", GetUser).Produces<UserResponse>().ProducesProblem(StatusCodes.Status404NotFound);
+        users.MapPost("", CreateUser).Produces<UserResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status409Conflict);
+        users.MapPut("/{id:guid}", UpdateUser).Produces<UserResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        users.MapDelete("/{id:guid}", DeleteUser).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
 
-        var projects = api.MapGroup("/projects");
-        projects.MapGet("", GetProjects);
-        projects.MapGet("/{id:guid}", GetProject);
-        projects.MapPost("", CreateProject);
-        projects.MapPut("/{id:guid}", UpdateProject);
-        projects.MapDelete("/{id:guid}", DeleteProject);
-        projects.MapGet("/{projectId:guid}/members", GetProjectMembers);
-        projects.MapPost("/{projectId:guid}/members", AddProjectMember);
-        projects.MapDelete("/{projectId:guid}/members/{userId:guid}", RemoveProjectMember);
+        var projects = api.MapGroup("/projects").WithTags("Projects");
+        projects.MapGet("", GetProjects).Produces<List<ProjectResponse>>();
+        projects.MapGet("/{id:guid}", GetProject).Produces<ProjectResponse>().ProducesProblem(StatusCodes.Status404NotFound);
+        projects.MapPost("", CreateProject).Produces<ProjectResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapPut("/{id:guid}", UpdateProject).Produces<ProjectResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapDelete("/{id:guid}", DeleteProject).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapGet("/{projectId:guid}/members", GetProjectMembers).Produces<List<ProjectMemberResponse>>().ProducesProblem(StatusCodes.Status404NotFound);
+        projects.MapPost("/{projectId:guid}/members", AddProjectMember).Produces<ProjectMemberResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapDelete("/{projectId:guid}/members/{userId:guid}", RemoveProjectMember).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
 
-        var tasks = api.MapGroup("/tasks");
-        tasks.MapGet("", GetTasks);
-        tasks.MapGet("/{id:guid}", GetTask);
-        tasks.MapPost("", CreateTask);
-        tasks.MapPut("/{id:guid}", UpdateTask);
-        tasks.MapPatch("/{id:guid}/status", UpdateTaskStatus);
-        tasks.MapDelete("/{id:guid}", DeleteTask);
-        tasks.MapPost("/{taskItemId:guid}/attachments", UploadAttachment).DisableAntiforgery();
+        var tasks = api.MapGroup("/tasks").WithTags("Tasks");
+        tasks.MapGet("", GetTasks).Produces<List<TaskResponse>>().ProducesValidationProblem();
+        tasks.MapGet("/{id:guid}", GetTask).Produces<TaskResponse>().ProducesProblem(StatusCodes.Status404NotFound);
+        tasks.MapPost("", CreateTask).Produces<TaskResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status409Conflict);
+        tasks.MapPut("/{id:guid}", UpdateTask).Produces<TaskResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        tasks.MapPatch("/{id:guid}/status", UpdateTaskStatus).Produces<TaskResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        tasks.MapDelete("/{id:guid}", DeleteTask).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        tasks.MapPost("/{taskItemId:guid}/attachments", UploadAttachment).DisableAntiforgery()
+            .WithSummary("Upload an image attachment (PNG or JPEG).")
+            .Accepts<IFormFile>("multipart/form-data")
+            .Produces<AttachmentResponse>(StatusCodes.Status201Created)
+            .ProducesValidationProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict);
 
-        var comments = api.MapGroup("/comments");
-        comments.MapGet("", GetComments);
-        comments.MapGet("/{id:guid}", GetComment);
-        comments.MapPost("", CreateComment);
-        comments.MapPut("/{id:guid}", UpdateComment);
-        comments.MapDelete("/{id:guid}", DeleteComment);
+        var comments = api.MapGroup("/comments").WithTags("Comments");
+        comments.MapGet("", GetComments).Produces<List<CommentResponse>>();
+        comments.MapGet("/{id:guid}", GetComment).Produces<CommentResponse>().ProducesProblem(StatusCodes.Status404NotFound);
+        comments.MapPost("", CreateComment).Produces<CommentResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        comments.MapPut("/{id:guid}", UpdateComment).Produces<CommentResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        comments.MapDelete("/{id:guid}", DeleteComment).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
 
-        api.MapGet("/dashboard", GetDashboard);
-        api.MapGet("/notifications", GetNotifications);
-        api.MapPost("/integrations/webhook/test", TestWebhook);
+        api.MapGet("/dashboard", GetDashboard).WithTags("System").Produces<DashboardResponse>();
+        api.MapGet("/notifications", GetNotifications).WithTags("Integrations").Produces<List<TaskTracker.Api.Integrations.TaskTrackerNotification>>();
+        api.MapPost("/integrations/webhook/test", TestWebhook).WithTags("Integrations").ProducesValidationProblem().ProducesProblem(StatusCodes.Status502BadGateway);
 
-        var attachments = api.MapGroup("/attachments");
-        attachments.MapGet("", GetAttachments);
-        attachments.MapGet("/{id:guid}/file", DownloadAttachmentFile);
-        attachments.MapGet("/{id:guid}", GetAttachment);
-        attachments.MapPost("", CreateAttachment);
-        attachments.MapPut("/{id:guid}", UpdateAttachment);
-        attachments.MapDelete("/{id:guid}", DeleteAttachment);
+        var attachments = api.MapGroup("/attachments").WithTags("Attachments");
+        attachments.MapGet("", GetAttachments).Produces<List<AttachmentResponse>>();
+        attachments.MapGet("/{id:guid}/file", DownloadAttachmentFile).Produces(StatusCodes.Status200OK).ProducesProblem(StatusCodes.Status404NotFound);
+        attachments.MapGet("/{id:guid}", GetAttachment).Produces<AttachmentResponse>().ProducesProblem(StatusCodes.Status404NotFound);
+        attachments.MapPost("", CreateAttachment).Produces<AttachmentResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        attachments.MapPut("/{id:guid}", UpdateAttachment).Produces<AttachmentResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        attachments.MapDelete("/{id:guid}", DeleteAttachment).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
     }
 
     private static async Task<IResult> GetDashboard(TaskTrackerDbContext db, IMemoryCache cache, CancellationToken ct)
@@ -248,15 +254,33 @@ public static class ApiEndpoints
         return error ?? Results.NoContent();
     }
 
-    private static async Task<IResult> GetTasks(Guid? projectId, WorkTaskStatus? status, int? skip, int? take, TaskTrackerDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetTasks(Guid? projectId, WorkTaskStatus? status, int? skip, int? take,
+        string? sortBy, string? sortOrder, TaskTrackerDbContext db, CancellationToken ct)
     {
         if (status.HasValue && !Enum.IsDefined(status.Value)) return Invalid("status", "Status is not supported.");
+        var normalizedSortBy = (sortBy ?? "createdAtUtc").Trim().ToLowerInvariant();
+        if (normalizedSortBy is not ("createdatutc" or "updatedatutc" or "duedatutc" or "title" or "status" or "priority"))
+            return Invalid("sortBy", "Sort field must be createdAtUtc, updatedAtUtc, dueAtUtc, title, status, or priority.");
+        var descending = string.Equals(sortOrder, "desc", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(sortOrder) && !descending && !string.Equals(sortOrder, "asc", StringComparison.OrdinalIgnoreCase))
+            return Invalid("sortOrder", "Sort order must be 'asc' or 'desc'.");
+
         var query = db.Tasks.AsNoTracking().AsQueryable();
         if (projectId.HasValue) query = query.Where(task => task.ProjectId == projectId.Value);
         if (status.HasValue) query = query.Where(task => task.Status == status.Value);
+        IOrderedQueryable<TaskItem> orderedQuery = normalizedSortBy switch
+        {
+            "updatedatutc" => descending ? query.OrderByDescending(task => task.UpdatedAtUtc) : query.OrderBy(task => task.UpdatedAtUtc),
+            "duedatutc" => descending ? query.OrderByDescending(task => task.DueAtUtc) : query.OrderBy(task => task.DueAtUtc),
+            "title" => descending ? query.OrderByDescending(task => task.Title) : query.OrderBy(task => task.Title),
+            "status" => descending ? query.OrderByDescending(task => task.Status) : query.OrderBy(task => task.Status),
+            "priority" => descending ? query.OrderByDescending(task => task.Priority) : query.OrderBy(task => task.Priority),
+            _ => descending ? query.OrderByDescending(task => task.CreatedAtUtc) : query.OrderBy(task => task.CreatedAtUtc)
+        };
+        orderedQuery = orderedQuery.ThenBy(task => task.Id);
         var offset = Math.Max(skip ?? 0, 0);
         var pageSize = Math.Clamp(take ?? 100, 1, 500);
-        return Results.Ok(await query.OrderBy(task => task.CreatedAtUtc).Skip(offset).Take(pageSize).Select(task => new TaskResponse(task.Id, task.ProjectId,
+        return Results.Ok(await orderedQuery.Skip(offset).Take(pageSize).Select(task => new TaskResponse(task.Id, task.ProjectId,
             task.Title, task.Description, task.Status, task.Priority, task.AssigneeUserId, task.Assignee == null ? null : task.Assignee.DisplayName,
             task.CreatedByUserId, task.CreatedByUser.DisplayName, task.DueAtUtc, task.CreatedAtUtc, task.UpdatedAtUtc)).ToListAsync(ct));
     }
@@ -437,13 +461,34 @@ public static class ApiEndpoints
         if (file.Length > maxFileSize) return Invalid("file", $"File size cannot exceed {maxFileSize} bytes.");
         var fileName = Path.GetFileName(file.FileName.Replace('\\', '/'));
         if (!ValidName(fileName, 255)) return Invalid("file", "File name is required and must be at most 255 characters.");
-        var contentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType.Trim();
-        if (contentType.Length > 160) return Invalid("file", "Content type is too long.");
+        var extension = Path.GetExtension(fileName).ToLowerInvariant();
+        var expectedContentType = extension switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            _ => null
+        };
+        if (expectedContentType is null) return Invalid("file", "Only PNG, JPG, and JPEG images are supported.");
+        var contentType = string.IsNullOrWhiteSpace(file.ContentType) ? "" : file.ContentType.Trim();
+        if (!string.Equals(contentType, expectedContentType, StringComparison.OrdinalIgnoreCase))
+            return Invalid("file", $"File content type must be {expectedContentType} for this extension.");
         var request = new AttachmentRequest(taskItemId, uploadedByUserId, fileName, "00000000000000000000000000000000", contentType, file.Length);
         var validation = await ValidateAttachment(request, db, ct);
         if (validation is not null) return validation;
 
         await using var content = file.OpenReadStream();
+        var signature = new byte[8];
+        var signatureLength = 0;
+        while (signatureLength < signature.Length)
+        {
+            var bytesRead = await content.ReadAsync(signature.AsMemory(signatureLength), ct);
+            if (bytesRead == 0) break;
+            signatureLength += bytesRead;
+        }
+        if (!HasValidImageSignature(extension, signature.AsSpan(0, signatureLength)))
+            return Invalid("file", "File content does not match a valid PNG or JPEG image signature.");
+        if (!content.CanSeek) return Invalid("file", "Uploaded file stream must support validation.");
+        content.Position = 0;
         var storageKey = await fileStorage.SaveAsync(content, ct);
         var attachment = new DomainAttachment
         {
@@ -466,6 +511,13 @@ public static class ApiEndpoints
                 item.FileName, item.StorageKey, item.ContentType, item.SizeBytes, item.UploadedAtUtc)).SingleAsync(ct);
         return Results.Created($"/api/attachments/{attachment.Id}", response);
     }
+
+    private static bool HasValidImageSignature(string extension, ReadOnlySpan<byte> signature) => extension switch
+    {
+        ".png" => signature.Length >= 8 && signature.SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }),
+        ".jpg" or ".jpeg" => signature.Length >= 3 && signature[0] == 0xFF && signature[1] == 0xD8 && signature[2] == 0xFF,
+        _ => false
+    };
 
     private static async Task<IResult> DownloadAttachmentFile(Guid id, TaskTrackerDbContext db, IAttachmentFileStorage fileStorage, CancellationToken ct)
     {
