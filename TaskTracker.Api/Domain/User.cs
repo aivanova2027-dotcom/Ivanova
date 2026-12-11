@@ -5,6 +5,7 @@ public sealed class User
     public Guid Id { get; set; } = Guid.NewGuid();
     public required string DisplayName { get; set; }
     public required string Email { get; set; }
+    public string? PasswordHash { get; set; }
     public UserRole Role { get; set; } = UserRole.Member;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 

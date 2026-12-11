@@ -1,6 +1,6 @@
 # Task Tracker
 
-Етапи 1–3: модель даних, CRUD API, робота з файлами, документація, автоматизовані тести й інтерактивна вебпанель.
+Етапи 1–6: модель даних, CRUD API, робота з файлами, інтеграції, JWT-автентифікація, захист API та інтерактивна вебпанель.
 
 ## Стек
 
@@ -10,7 +10,7 @@
 
 ## Модель даних
 
-- `User` — ім'я, унікальна електронна адреса та роль `Admin`, `ProjectManager` або `Member`.
+- `User` — ім'я, унікальна електронна адреса, хеш пароля та роль `Admin`, `ProjectManager` або `Member`.
 - `Project` — назва, опис і власник-проєктний менеджер.
 - `ProjectMember` — склад учасників проєкту, зв'язок багато-до-багатьох між проєктами й користувачами.
 - `TaskItem` (таблиця `Tasks`) — назва, опис, статус `Todo` / `InProgress` / `Done`, пріоритет, виконавець, автор і термін. На першому етапі дошка є представленням задач проєкту, згрупованих за статусом.
@@ -21,12 +21,32 @@
 
 ## Запуск
 
-З каталогу рішення:
+З каталогу рішення (секрети задаються один раз на цій машині й не додаються до Git):
 
 ```powershell
 dotnet restore
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$keyBytes = New-Object byte[] 48
+$rng.GetBytes($keyBytes)
+$jwtKey = [Convert]::ToBase64String($keyBytes)
+$rng.Dispose()
+dotnet user-secrets set "Jwt:SigningKey" $jwtKey --project TaskTracker.Api
+$adminEmail = Read-Host "Administrator email"
+dotnet user-secrets set "Authentication:BootstrapAdmin:Email" $adminEmail --project TaskTracker.Api
+$securePassword = Read-Host "Administrator password" -AsSecureString
+$passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+try {
+    $adminPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+    dotnet user-secrets set "Authentication:BootstrapAdmin:Password" $adminPassword --project TaskTracker.Api
+    if ($LASTEXITCODE -ne 0) { throw "Could not save the administrator password." }
+} finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+    Remove-Variable adminPassword -ErrorAction SilentlyContinue
+}
 dotnet run --project TaskTracker.Api
 ```
+
+Секрети зберігаються у локальному сховищі .NET User Secrets, а не у файлах репозиторію. Введіть власний email і пароль щонайменше з 12 символів у прихованому запиті. Якщо обліковий запис із цією адресою вже є без хешу пароля, запуск призначить йому роль адміністратора та встановить хеш; наявний хешований пароль не змінюється.
 
 SQLite налаштований у `TaskTracker.Api/appsettings.json`. Під час запуску схема створюється та оновлюється через EF Core migrations. Для наявної бази попередньої версії застосунок одноразово реєструє сумісність із початковою міграцією, не видаляючи дані.
 
@@ -72,3 +92,13 @@ dotnet ef database update --project TaskTracker.Api
 - Додано кешований endpoint `/api/dashboard` зі статистикою проєктів, користувачів і задач.
 - Списки задач підтримують параметри `skip` і `take` для пагінації й обмеження навантаження.
 - Налаштування розміщені в розділі `Integrations` файлу `TaskTracker.Api/appsettings.json`.
+
+## Етапи 5–6: JWT-автентифікація, авторизація та захист
+
+- Форма «Зареєструватися» створює звичайний обліковий запис `Member`; роль не можна вибрати під час реєстрації. `POST /api/auth/bootstrap-admin` призначений для налаштованого початкового адміністратора, а `POST /api/auth/login` перевіряє пароль і повертає JWT. Паролі мають 12–128 символів і зберігаються як хеші ASP.NET Core Identity PasswordHasher.
+- Початковий адміністратор налаштовується через User Secrets або змінні середовища. Пароль вводиться приховано й не зберігається в репозиторії. Існуючий акаунт без пароля безпечно завершується під час запуску, а хешований пароль не змінюється.
+- Усі `/api` маршрути, крім `GET /api/health` та трьох auth-маршрутів, вимагають `Authorization: Bearer <token>`. Термін токена налаштовується `Jwt:LifetimeMinutes` (1–1440 хвилин).
+- Керування обліковими записами та ролями, а також видалення задач дозволені лише `Admin`; створення/редагування/видалення проєктів і керування їхніми учасниками — `Admin` або `ProjectManager`. Роль звіряється з базою даних під час авторизації, тож старий JWT не зберігає адмін-доступ після зміни ролі.
+- Signing key (мінімум 32 UTF-8 bytes) і bootstrap admin credentials задаються через User Secrets локально або секрети середовища розгортання.
+- Login і реєстрація обмежені п’ятьма запитами на хвилину з однієї IP-адреси. Захисні заголовки включають CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` і HSTS поза Development; auth-відповіді не кешуються.
+- Вебінтерфейс має екран входу, тримає access token у `sessionStorage`, додає Bearer header до API-запитів і завершує сесію після 401.

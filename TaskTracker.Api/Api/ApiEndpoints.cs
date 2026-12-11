@@ -1,7 +1,10 @@
 using System.Net.Http.Json;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using TaskTracker.Api.Auth;
 using TaskTracker.Api.Data;
 using TaskTracker.Api.Domain;
 using TaskTracker.Api.Integrations;
@@ -15,23 +18,24 @@ public static class ApiEndpoints
 {
     public static void MapTaskTrackerApi(this IEndpointRouteBuilder endpoints)
     {
-        var api = endpoints.MapGroup("/api");
+        var api = endpoints.MapGroup("/api").RequireAuthorization();
+        api.MapAuthenticationEndpoints();
         var users = api.MapGroup("/users").WithTags("Users");
         users.MapGet("", GetUsers).Produces<List<UserResponse>>();
         users.MapGet("/{id:guid}", GetUser).Produces<UserResponse>().ProducesProblem(StatusCodes.Status404NotFound);
-        users.MapPost("", CreateUser).Produces<UserResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status409Conflict);
-        users.MapPut("/{id:guid}", UpdateUser).Produces<UserResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
-        users.MapDelete("/{id:guid}", DeleteUser).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        users.MapPost("", CreateUser).RequireAuthorization("AdminOnly").Produces<UserResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status409Conflict);
+        users.MapPut("/{id:guid}", UpdateUser).RequireAuthorization("AdminOnly").Produces<UserResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        users.MapDelete("/{id:guid}", DeleteUser).RequireAuthorization("AdminOnly").Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
 
         var projects = api.MapGroup("/projects").WithTags("Projects");
         projects.MapGet("", GetProjects).Produces<List<ProjectResponse>>();
         projects.MapGet("/{id:guid}", GetProject).Produces<ProjectResponse>().ProducesProblem(StatusCodes.Status404NotFound);
-        projects.MapPost("", CreateProject).Produces<ProjectResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status409Conflict);
-        projects.MapPut("/{id:guid}", UpdateProject).Produces<ProjectResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
-        projects.MapDelete("/{id:guid}", DeleteProject).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapPost("", CreateProject).RequireAuthorization("ProjectManagers").Produces<ProjectResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapPut("/{id:guid}", UpdateProject).RequireAuthorization("ProjectManagers").Produces<ProjectResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapDelete("/{id:guid}", DeleteProject).RequireAuthorization("ProjectManagers").Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
         projects.MapGet("/{projectId:guid}/members", GetProjectMembers).Produces<List<ProjectMemberResponse>>().ProducesProblem(StatusCodes.Status404NotFound);
-        projects.MapPost("/{projectId:guid}/members", AddProjectMember).Produces<ProjectMemberResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
-        projects.MapDelete("/{projectId:guid}/members/{userId:guid}", RemoveProjectMember).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapPost("/{projectId:guid}/members", AddProjectMember).RequireAuthorization("ProjectManagers").Produces<ProjectMemberResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        projects.MapDelete("/{projectId:guid}/members/{userId:guid}", RemoveProjectMember).RequireAuthorization("ProjectManagers").Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
 
         var tasks = api.MapGroup("/tasks").WithTags("Tasks");
         tasks.MapGet("", GetTasks).Produces<List<TaskResponse>>().ProducesValidationProblem();
@@ -39,7 +43,7 @@ public static class ApiEndpoints
         tasks.MapPost("", CreateTask).Produces<TaskResponse>(StatusCodes.Status201Created).ProducesValidationProblem().ProducesProblem(StatusCodes.Status409Conflict);
         tasks.MapPut("/{id:guid}", UpdateTask).Produces<TaskResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
         tasks.MapPatch("/{id:guid}/status", UpdateTaskStatus).Produces<TaskResponse>().ProducesValidationProblem().ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
-        tasks.MapDelete("/{id:guid}", DeleteTask).Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        tasks.MapDelete("/{id:guid}", DeleteTask).RequireAuthorization("AdminOnly").Produces(StatusCodes.Status204NoContent).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
         tasks.MapPost("/{taskItemId:guid}/attachments", UploadAttachment).DisableAntiforgery()
             .WithSummary("Upload an image attachment (PNG or JPEG).")
             .Accepts<IFormFile>("multipart/form-data")
@@ -117,43 +121,57 @@ public static class ApiEndpoints
         return user is null ? NotFound("User", id) : Results.Ok(ToResponse(user));
     }
 
-    private static async Task<IResult> CreateUser(UserRequest request, TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
+    private static async Task<IResult> CreateUser(UserRequest request, TaskTrackerDbContext db, IPasswordHasher<User> passwordHasher, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         if (!ValidName(request.DisplayName, 120)) return Invalid("displayName", "Display name is required and must be at most 120 characters.");
         if (!ValidEmail(request.Email)) return Invalid("email", "A valid email address of at most 320 characters is required.");
+        if (!ValidPassword(request.Password)) return Invalid("password", "Password must be between 12 and 128 characters.");
         if (!Enum.IsDefined(request.Role)) return Invalid("role", "Role is not supported.");
 
         var email = request.Email!.Trim().ToLowerInvariant();
         if (await db.Users.AnyAsync(user => user.Email == email, ct)) return Conflict("A user with this email already exists.");
 
         var user = new User { DisplayName = request.DisplayName!.Trim(), Email = email, Role = request.Role };
+        user.PasswordHash = passwordHasher.HashPassword(user, request.Password!);
         db.Users.Add(user);
         var error = await SaveChanges(db, loggerFactory, ct);
         return error ?? Results.Created($"/api/users/{user.Id}", ToResponse(user));
     }
 
-    private static async Task<IResult> UpdateUser(Guid id, UserRequest request, TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
+    private static async Task<IResult> UpdateUser(Guid id, UserRequest request, TaskTrackerDbContext db, IPasswordHasher<User> passwordHasher, ClaimsPrincipal currentUser, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         if (!ValidName(request.DisplayName, 120)) return Invalid("displayName", "Display name is required and must be at most 120 characters.");
         if (!ValidEmail(request.Email)) return Invalid("email", "A valid email address of at most 320 characters is required.");
+        if (request.Password is not null && !ValidPassword(request.Password)) return Invalid("password", "Password must be between 12 and 128 characters.");
         if (!Enum.IsDefined(request.Role)) return Invalid("role", "Role is not supported.");
 
         var user = await db.Users.FindAsync([id], ct);
         if (user is null) return NotFound("User", id);
+        if (user.Role == UserRole.Admin && request.Role != UserRole.Admin &&
+            await db.Users.CountAsync(candidate => candidate.Role == UserRole.Admin, ct) == 1)
+            return Conflict("The last administrator cannot be demoted.");
+        var currentUserId = currentUser.FindFirstValue(ClaimTypes.NameIdentifier) ?? currentUser.FindFirstValue("sub");
+        if (currentUserId == id.ToString() && request.Role != UserRole.Admin)
+            return Conflict("You cannot remove your own administrator role.");
         var email = request.Email!.Trim().ToLowerInvariant();
         if (await db.Users.AnyAsync(other => other.Id != id && other.Email == email, ct)) return Conflict("A user with this email already exists.");
 
         user.DisplayName = request.DisplayName!.Trim();
         user.Email = email;
         user.Role = request.Role;
+        if (request.Password is not null) user.PasswordHash = passwordHasher.HashPassword(user, request.Password);
         var error = await SaveChanges(db, loggerFactory, ct);
         return error ?? Results.Ok(ToResponse(user));
     }
 
-    private static async Task<IResult> DeleteUser(Guid id, TaskTrackerDbContext db, ILoggerFactory loggerFactory, CancellationToken ct)
+    private static async Task<IResult> DeleteUser(Guid id, TaskTrackerDbContext db, ClaimsPrincipal currentUser, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         var user = await db.Users.FindAsync([id], ct);
         if (user is null) return NotFound("User", id);
+        var currentUserId = currentUser.FindFirstValue(ClaimTypes.NameIdentifier) ?? currentUser.FindFirstValue("sub");
+        if (currentUserId == id.ToString()) return Conflict("You cannot delete your own account while signed in.");
+        if (user.Role == UserRole.Admin && await db.Users.CountAsync(candidate => candidate.Role == UserRole.Admin, ct) == 1)
+            return Conflict("The last administrator cannot be deleted.");
         db.Users.Remove(user);
         var error = await SaveChanges(db, loggerFactory, ct);
         return error ?? Results.NoContent();
@@ -648,6 +666,7 @@ public static class ApiEndpoints
     }
 
     private static bool ValidName(string? value, int maxLength) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= maxLength;
+    private static bool ValidPassword(string? value) => value is { Length: >= 12 and <= 128 };
     private static bool ValidEmail(string? value)
     {
         if (value is null || value.Length > 320 || !System.Net.Mail.MailAddress.TryCreate(value.Trim(), out var address)) return false;

@@ -1,6 +1,8 @@
-# API та тестовий інтерфейс
+# API та вебінтерфейс
 
 ## Запуск
+
+Перед першим запуском збережіть JWT signing key і bootstrap-адміністратора в User Secrets за інструкціями в розділі «Етапи 5–6» нижче.
 
 ```powershell
 dotnet run --project TaskTracker.Api
@@ -39,3 +41,39 @@ EF Core міграції зберігаються в `TaskTracker.Api/Data/Migra
 - `POST /api/integrations/webhook/test` — перевірка зовнішнього webhook; URL можна передати в полі `url` або налаштувати в `Integrations:WebhookUrl`.
 - `GET /api/tasks?skip={число}&take={розмір сторінки}` — сторінкове читання задач із максимальним розміром сторінки 500.
 - Фонове сканування прострочених задач налаштовується параметрами `Integrations:EnableOverdueScan` і `Integrations:OverdueScanIntervalSeconds`.
+
+## Етап 5: автентифікація та доступ
+
+Перед запуском задайте секрети поза репозиторієм:
+
+```powershell
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$keyBytes = New-Object byte[] 48
+$rng.GetBytes($keyBytes)
+$jwtKey = [Convert]::ToBase64String($keyBytes)
+$rng.Dispose()
+dotnet user-secrets set "Jwt:SigningKey" $jwtKey --project TaskTracker.Api
+$adminEmail = Read-Host "Administrator email"
+dotnet user-secrets set "Authentication:BootstrapAdmin:Email" $adminEmail --project TaskTracker.Api
+$securePassword = Read-Host "Administrator password" -AsSecureString
+$passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+try {
+    $adminPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+    dotnet user-secrets set "Authentication:BootstrapAdmin:Password" $adminPassword --project TaskTracker.Api
+    if ($LASTEXITCODE -ne 0) { throw "Could not save the administrator password." }
+} finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+    Remove-Variable adminPassword -ErrorAction SilentlyContinue
+}
+```
+
+Задайте власний пароль завдовжки 12–128 символів у прихованому запиті. User Secrets зберігаються локально поза репозиторієм; на сервері використовуйте секрети платформи або змінні середовища. Signing key має щонайменше 32 UTF-8 bytes. Якщо bootstrap-акаунт із цим email вже є в базі, але не має хешу пароля, застосунок встановить йому роль Admin і пароль із секрету. Існуючий хешований пароль не перезаписується; змінювати email не потрібно.
+
+- `POST /api/auth/register` — анонімна реєстрація: `{"displayName":"Ім'я","email":"user@example.com","password":"пароль-не-менше-12"}`. Роль завжди `Member`; пароль має 12–128 символів.
+- `POST /api/auth/bootstrap-admin` — початкове налаштування адміністратора: приймає `displayName`, `email` і `password`, які мають збігатися з `Authentication:BootstrapAdmin` у секретах сервера. Endpoint не дозволяє довільно вибрати роль, перевіряє наявний хеш і повертає JWT; якщо конфігураційні облікові дані не задані або не збігаються — повертає `401`. Звичайна форма «Зареєструватися» використовує `/api/auth/register` і створює лише `Member`.
+- `POST /api/auth/login` — анонімний вхід: `{"email":"user@example.com","password":"пароль"}`. Успішна відповідь містить `accessToken`, `tokenType: "Bearer"`, строк дії та публічні дані користувача.
+- Для захищених API-запитів додайте заголовок `Authorization: Bearer <accessToken>`. API перевіряє підпис, issuer, audience та термін дії токена. Відсутній/невалідний токен дає `401`, недостатня роль — `403`.
+- `Admin` керує користувачами та їхніми ролями, видаляє задачі; `Admin` і `ProjectManager` створюють/редагують/видаляють проєкти й керують учасниками. Роль перевіряється за актуальним записом у базі, включно з уже виданими JWT. Не можна видалити свій акаунт або понизити/видалити останнього адміністратора. Публічна реєстрація не приймає роль.
+- Login і обидва registration endpoints обмежені п’ятьма запитами на хвилину з однієї IP-адреси; перевищення повертає `429` і `Retry-After`. Захисні заголовки включають CSP, MIME sniffing/frame/referrer захисти й HSTS поза Development.
+- `PUT /api/users/{id}` від адміністратора може встановити пароль на старий обліковий запис, якщо поле `password` передане (12–128 символів). Для створення користувача через `POST /api/users` поле `password` обов'язкове.
+- Swagger UI має Bearer scheme: спершу виконайте login, скопіюйте `accessToken`, натисніть **Authorize** і вставте токен (зі словом `Bearer` або без нього). Login, обидва registration endpoints і `/api/health` є публічними; bootstrap-admin захищений перевіркою конфігураційних облікових даних.

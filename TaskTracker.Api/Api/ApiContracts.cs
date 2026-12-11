@@ -2,7 +2,7 @@ using TaskTracker.Api.Domain;
 
 namespace TaskTracker.Api.Api;
 
-public sealed record UserRequest(string? DisplayName, string? Email, UserRole Role);
+public sealed record UserRequest(string? DisplayName, string? Email, UserRole Role, string? Password = null);
 public sealed record UserResponse(Guid Id, string DisplayName, string Email, UserRole Role, DateTime CreatedAtUtc);
 
 public sealed record ProjectRequest(string? Name, string? Description, Guid OwnerUserId);
